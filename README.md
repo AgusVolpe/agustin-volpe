@@ -129,7 +129,7 @@ agustin-volpe/
 ├── evaluacion/
 │   ├── evaluar_rag.py                        # Suite oficial de 71 preguntas sobre retrieval.json
 │   └── evaluar_partes.py                     # Evaluación de extracción de partes y detección
-└── tests/                                    # 48 tests automatizados
+└── tests/                                    # 52 tests automatizados
     ├── test_tools.py                         # 6 tools Pydantic estricto, reintentos y MCP
     ├── test_deteccion.py                     # Alertas S1-S4, conversión psi/bar y sensores
     ├── test_parte_voz.py                     # Números hablados, ambigüedades y correcciones
@@ -205,7 +205,7 @@ docker compose up -d --build
 - Panel humano de órdenes: `http://localhost:8090`
 - Verificar latido: `curl http://localhost:8100/api/estado`
 
-### 6.4. Ejecutar la suite completa de tests (48 tests)
+### 6.4. Ejecutar la suite completa de tests (52 tests)
 
 ```powershell
 docker compose exec -e PYTHONPATH=/app/src:/app sistem_agent pytest -v /app/tests

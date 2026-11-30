@@ -148,3 +148,105 @@ def test_persistencia_conversacion_nota():
     assert recuperada is not None
     assert recuperada.nota_id == "NOTA-100"
     assert recuperada.filas[0]["valor"] == 112.0
+
+
+def test_rescate_errores_foneticos_whisper_y_no_herencia_cruzada(proc: ProcesadorParteVoz):
+    # 1. sin-luz NOTA-00013 deformada por Whisper
+    ext1 = proc.extraer_parte_de_texto(
+        "Da del fondo esta parada, en reserva, dados estanguí seiscientos cuarenta de descarga, "
+        "el rodamiento me dio cuarenta y nueve grados con la pistola, el filtro Bmedio uno coma cuatro de diferencial."
+    )
+    mapa1 = {(f.tag, f.variable): f.valor for f in ext1.filas}
+    assert ("B-103", "estado") in mapa1
+    assert mapa1[("B-102", "presion_descarga_local")] == 1640.0
+    assert mapa1[("B-102", "temperatura_rodamiento_ir")] == 49.0
+    assert mapa1[("F-201B", "presion_diferencial")] == 1.4
+
+    # 2. contratista NOTA-00017: filtro seguido de bomba mal transcrita -> nunca hereda F-201B
+    ext2 = proc.extraer_parte_de_texto(
+        "la uno está disparada, no arranca, el de la derecha, medio doce de diferencial, "
+        "tirados están en mil seiscientos diez libras de descarga, el rodamiento, medio sesenta y dos grados con la pistola."
+    )
+    mapa2 = {(f.tag, f.variable): f.valor for f in ext2.filas}
+    assert ("B-101", "estado") in mapa2
+    assert mapa2[("F-201B", "presion_diferencial")] == 1.2
+    assert mapa2[("B-102", "presion_descarga_local")] == 1610.0
+    assert mapa2[("B-102", "temperatura_rodamiento_ir")] == 62.0
+
+    # 3. contratista NOTA-00026 + NOTA-00014: Adelfondo, CO3, 3D diferencial, la humo, la trece
+    ext3 = proc.extraer_parte_de_texto(
+        "Adelfondo está en ciento once de descarga, el filtro a medio CO3 de diferencial."
+    )
+    mapa3 = {(f.tag, f.variable): f.valor for f in ext3.filas}
+    assert mapa3[("B-103", "presion_descarga_local")] == 111.0
+    assert mapa3[("F-201A", "presion_diferencial")] == 0.3
+
+    ext4 = proc.extraer_parte_de_texto(
+        "La trece está parada, en reserva, la del medio está en mil seiscientos diez de descarga, "
+        "también la humo está en ciento catorce de descarga, el rodamiento me dio setenta y cinco grados con la pistola."
+    )
+    mapa4 = {(f.tag, f.variable): f.valor for f in ext4.filas}
+    assert ("B-103", "estado") in mapa4
+    assert mapa4[("B-102", "presion_descarga_local")] == 1610.0
+    assert mapa4[("B-101", "presion_descarga_local")] == 114.0
+    assert mapa4[("B-101", "temperatura_rodamiento_ir")] == 75.0
+
+
+def test_correccion_operador_elimina_fila_sobrante_no_lo_dije(proc: ProcesadorParteVoz):
+    from planta_contrato import FilaParte
+
+    filas_err = [
+        FilaParte(tag="B-102", variable="presion_descarga_local", valor=1610.0, unidad="psi"),
+        FilaParte(tag="B-102", variable="presion_descarga_local", valor=114.0, unidad="psi"),
+        FilaParte(tag="B-101", variable="presion_descarga_local", valor=114.0, unidad="kg/cm2"),
+    ]
+    confirmo, nuevas = proc.procesar_respuesta_operador(
+        "No. Lo de la dos no lo dije. Con eso está.", filas_err, "", None
+    )
+    assert confirmo is False
+    b102_vals = [f.valor for f in nuevas if f.tag == "B-102"]
+    assert b102_vals == [1610.0]
+    assert any(f.tag == "B-101" and f.valor == 114.0 for f in nuevas)
+
+
+def test_decimales_con_coma_hibridos_y_errores_whisper_v2(proc: ProcesadorParteVoz):
+    # 1. Decimal con coma "5,2 metros" no debe partirse en 5 y 2
+    ext1 = proc.extraer_parte_de_texto(
+        "Lados está en 1630 de descarga, el pulmón está en 5,2 metros."
+    )
+    mapa1 = {(f.tag, f.variable): f.valor for f in ext1.filas}
+    assert mapa1[("B-102", "presion_descarga_local")] == 1630.0
+    assert mapa1[("TK-301", "nivel")] == 5.2
+    assert len([f for f in ext1.filas if f.tag == "TK-301"]) == 1
+
+    # 2. Decimal hablado con coma "cero, cuatro de diferencial" -> 0.4 (evita falso Escalado en F-201A)
+    ext2 = proc.extraer_parte_de_texto(
+        "El filtro a medio cero, cuatro de diferencial, el filtro ve medio uno uno de diferencial."
+    )
+    mapa2 = {(f.tag, f.variable): f.valor for f in ext2.filas}
+    assert mapa2[("F-201A", "presion_diferencial")] == 0.4
+    assert mapa2[("F-201B", "presion_diferencial")] == 1.1
+    assert len([f for f in ext2.filas if f.tag == "F-201A"]) == 1
+
+    # 3. Híbrido "mil 630" y error ortográfico "quincientos"
+    ext3 = proc.extraer_parte_de_texto("Bueno, la del medio está en mil 630 de descarga.")
+    assert ext3.filas[0].tag == "B-102" and ext3.filas[0].valor == 1630.0
+
+    ext4 = proc.extraer_parte_de_texto("Lados está en mil quincientos noventa de descarga.")
+    assert ext4.filas[0].tag == "B-102" and ext4.filas[0].valor == 1590.0
+
+    # 4. "Steinbill, seiscientos psi" -> "esta en mil seiscientos psi" (1600)
+    ext5 = proc.extraer_parte_de_texto(
+        "También la bomba Steinbill, seiscientos psi de descarga.", tag_forzado="B-102"
+    )
+    assert ext5.filas[0].tag == "B-102" and ext5.filas[0].valor == 1600.0
+
+    # 5. "en el uno el rodamiento medio 96 grados" -> B-101 96.0 degC
+    ext6 = proc.extraer_parte_de_texto(
+        "El filtro a medio cero con tres de diferencial, en el uno el rodamiento medio 96 grados con la pistola."
+    )
+    mapa6 = {(f.tag, f.variable): f.valor for f in ext6.filas}
+    assert mapa6[("F-201A", "presion_diferencial")] == 0.3
+    assert mapa6[("B-101", "temperatura_rodamiento_ir")] == 96.0
+
+

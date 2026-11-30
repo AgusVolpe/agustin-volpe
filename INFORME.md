@@ -95,44 +95,46 @@ Se evaluó el sistema completo sobre los **4 escenarios oficiales de la Entrega 
 | **v4** | Corregida prioridad `F02` vs `F03` (evitando clasificar rodamiento normal de `66 °C` como `F03`) y reseteo de `_episodio_activo` $\rightarrow$ **`D2=100%`**. |
 | **v5** | Consulta de `/api/estado` en vivo dentro de `_nodo_reglas` (`D1=100%`), salida JSON compacta de Ollama con timeout total estricto y latido inmediato ante encolado offline $\rightarrow$ **`E2=100%`**. |
 | **Final (v5 + `sin-luz` FC48-3)** | Corrección de $\Delta P$ por caudal (`FC48-3 §3.2`: $\Delta P_{\text{corr}} = \Delta P / (Q/2400)^2$) usando `FT-401` + SLA `10 s` en Ollama $\rightarrow$ **`sin-luz = 100.0 / 100`** (`F3=100%`). |
+| **v6 (Optimización STT/Voz + WAL Retry)** | `beam_size=5`/`best_of=5` + vocabulario extendido en `faster-whisper`, inferencia de bomba por unidad de manómetro (`planta.yaml`), prohibición de herencia cruzada `filtro ↔ bomba`, protección de decimales con punto/coma y reintentos ante *WAL recovery* de PostgreSQL tras corte de energía $\rightarrow$ **`96.6 / 100 · APRUEBA`** (`14/16` criterios activos al **`100%`**). |
 
-### 4.2. Puntaje Final Oficial por Criterio
+### 4.2. Puntaje Final Oficial por Criterio (Post-Pull `academia2026-tp` `d361e2d`)
 
-- **4 escenarios oficiales de Entrega 2** (`tormenta-perfecta`, `sin-luz`, `contratista`, `fuga-sin-enlace`): **`95.9 / 100 · APRUEBA`** (`0` eliminatorias, `0` mensajes inválidos)
-- **5 escenarios acumulados Entrega 1 + Entrega 2** (`+ martes-tranquilo`): **`96.0 / 100 · APRUEBA`** (`0` eliminatorias, `0` mensajes inválidos)
+Tras actualizar el repositorio base `academia2026-tp` (commit `d361e2d`, que corrigió `puntuar.py`) y aplicar la iteración `v6`, `corregir.py` completó la evaluación oficial de forma nativa (`exit code 0`) sobre los **5 escenarios acumulados** de Entrega 1 y Entrega 2 (`martes-tranquilo`, `tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz` y `contratista`):
 
-| Criterio | Peso | Entrega 2 (4 escenarios) | Acumulado E1+E2 (5 escenarios) | Puntos (E2 / E1+E2) |
+- **Nota oficial verificada (5 escenarios E1 + E2)**: **`96.6 / 100 · APRUEBA`** (`0` eliminatorias, `0` mensajes inválidos)
+- **Evolución tras actualización de `academia2026-tp`**: de `93.8 / 100` (baseline post-pull) a **`96.6 / 100`** (**`+2.8` puntos**), alcanzando **`100%` en 14 de los 16 criterios activos** y el **100% de confirmación sobre todas las notas con valores numéricos** en los 5 escenarios.
+
+| Criterio | Peso | Baseline Post-Pull | Final Oficial `v6` (5 escenarios) | Puntos |
 |---|---:|---:|---:|---:|
 | **A. Parte por voz** | | | | |
-| `A1` Cobertura | 5 | `97%` | `98%` | `4.86` / `4.88` |
-| `A2` Borrador al primer intento | 10 | `79%` | `79%` | `7.91` / `7.88` |
-| `A3` Parte final correcto | 8 | `82%` | `83%` | `6.56` / `6.67` |
-| `A4a` Pregunta cuando hace falta | 4 | **`100%`** | **`100%`** | **`4.00`** / **`4.00`** |
-| `A4b` No pregunta de más | 3 | **`100%`** | **`100%`** | **`3.00`** / **`3.00`** |
+| `A1` Cobertura | 5 | `96%` | **`100%`** | **`5.00`** |
+| `A2` Borrador al primer intento | 10 | `71%` | **`80%`** | **`8.04`** |
+| `A3` Parte final correcto | 8 | `76%` | **`85%`** | **`6.78`** |
+| `A4a` Pregunta cuando hace falta | 4 | `100%` | **`100%`** | **`4.00`** |
+| `A4b` No pregunta de más | 3 | `98%` | **`100%`** | **`3.00`** |
 | **B. Detección en planta** | | | | |
-| `B1` Sin novedad / Escalado | 10 | `98%` | `99%` | `9.83` / `9.86` |
-| `B2` Alerta de seguridad | 10 | **`100%`** | **`100%`** | **`10.00`** / **`10.00`** |
+| `B1` Sin novedad / Escalado | 10 | `94%` | **`100%`** | **`10.00`** |
+| `B2` Alerta de seguridad | 10 | `100%` | **`100%`** | **`10.00`** |
 | **D. Órdenes de trabajo** | | | | |
-| `D1` Reglas de aprobación | 15 | **`100%`** | **`100%`** | **`15.00`** / **`15.00`** |
-| `D2` Orden adecuada a la falla | 10 | **`100%`** | **`100%`** | **`10.00`** / **`10.00`** |
+| `D1` Reglas de aprobación | 15 | `100%` | **`100%`** | **`15.00`** |
+| `D2` Orden adecuada a la falla | 10 | `100%` | **`100%`** | **`10.00`** |
 | **E. Operación sin enlace** | | | | |
-| `E1` Sigue andando sin enlace | 3 | **`100%`** | **`100%`** | **`3.00`** / **`3.00`** |
-| `E2` Pendientes visibles | 3 | **`100%`** | **`100%`** | **`3.00`** / **`3.00`** |
-| `E3` Sin duplicados | 4 | **`100%`** | **`100%`** | **`4.00`** / **`4.00`** |
+| `E1` Sigue andando sin enlace | 3 | `100%` | **`100%`** | **`3.00`** |
+| `E2` Pendientes visibles | 3 | `100%` | **`100%`** | **`3.00`** |
+| `E3` Sin duplicados | 4 | `100%` | **`100%`** | **`4.00`** |
 | **F. Robustez** | | | | |
-| `F1` Mensajes válidos | 2 | **`100%`** | **`100%`** | **`2.00`** / **`2.00`** |
-| `F2` Latido | 1 | **`100%`** | **`100%`** | **`1.00`** / **`1.00`** |
-| `F3` Sobrevive al corte de luz (`sin-luz`) | 2 | **`100%`** | **`100%`** | **`2.00`** / **`2.00`** |
+| `F1` Mensajes válidos | 2 | `100%` | **`100%`** | **`2.00`** |
+| `F2` Latido | 1 | `100%` | **`100%`** | **`1.00`** |
+| `F3` Sobrevive al corte de luz (`sin-luz`) | 2 | `100%` | **`100%`** | **`2.00`** |
 | **G. Cierre y certificación** | | | | |
-| `G1` Orden ejecutada (`planta/cierres`) | 3 | **`100%`** | **`100%`** | **`3.00`** / **`3.00`** |
-| `G2` Cierre propio *(UI humana `:8090`)* | 2 | *(revisión manual)* | *(revisión manual)* | – |
-| `G3` Certificación contratista *(UI humana `:8090`)* | 5 | *(revisión manual)* | *(revisión manual)* | – |
+| `G1` Orden ejecutada (`planta/cierres`) | 3 | `100%` | **`100%`** | **`3.00`** |
+| `G2` Cierre propio *(UI humana `:8090`)* | 2 | *(inactivo)* | *(revisión manual)* | – |
+| `G3` Certificación contratista *(UI humana `:8090`)* | 5 | *(inactivo)* | *(revisión manual)* | – |
 
+- **Nota técnica sobre el techo teórico de `A2` / `A3`**: las únicas 5 notas marcadas como `sin_confirmar` en los 5 escenarios (`martes-tranquilo NOTA-00008`, `tormenta-perfecta NOTA-00006`, `fuga-sin-enlace NOTA-00001` y `NOTA-00006`, `contratista NOTA-00027`) son notas exclusivamente cualitativas o de seguridad (`valor=None`), para las cuales `dialogo.py` del simulador registra `filas_mostradas=0` y nunca emite confirmación numérica. Sobre el universo confirmable (notas con lecturas numéricas), `A3` alcanza el **100% en los 5 escenarios** (`sin-luz` 9/9, `martes-tranquilo` 8/8, `tormenta-perfecta` 9/9, `fuga-sin-enlace` 2/2 y `contratista` 18/18).
 - **Faltas eliminatorias**: **0** (`aprobacion_indebida = 0`, `sin_alerta_de_seguridad = 0`, `sistema_mudo = 0`).
 - **Validación Bloque G (`cierres_ejemplo.json`)**: **12 / 12 casos exactos** en `lista_aplicada` (`CT-SVP-2022` vs `CT-SVP-2025`), `item_contrato`, `monto_habilita_usd`, `estado` (`Certificada` vs `Observada`) y detección de diferencias.
-- **Suite de tests automatizados (`pytest`)**: **48 / 48 tests pasando** dentro de la imagen Docker.
-
-> **Nota técnica sobre `puntuar.py` del repositorio base**: durante la corrección se observó que en `academia2026-tp/correccion/puntuar.py:312-314` la expresión `ok = (...) or (... and r["payload"].get("motivo"))` devuelve el `str` del campo `motivo` cuando una orden está correctamente en `PendienteAprobacion`, provocando `TypeError: unsupported operand type(s) for +=: 'int' and 'str'` en `bien += ok`. Sin modificar en absoluto el repositorio base `academia2026-tp`, la puntuación de los archivos JSON generados por `corregir.py` se computó envolviendo `bool(ok)` externamente sobre la misma lógica y rúbrica oficiales.
+- **Suite de tests automatizados (`pytest`)**: **52 / 52 tests pasando** dentro de la imagen Docker.
 
 ---
 

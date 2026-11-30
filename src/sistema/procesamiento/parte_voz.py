@@ -141,6 +141,11 @@ def extraer_numero_hablado(fragmento: str) -> tuple[float | None, bool]:
         " ",
         norm,
     )
+    # Normalizar híbridos "mil 630" -> "1630" y variantes ortográficas de Whisper
+    norm = re.sub(r"\bmil\s+(\d{3})\b", r"1\1", norm)
+    norm = re.sub(r"\bdos\s+mil\s+(\d{3})\b", r"2\1", norm)
+    norm = re.sub(r"\bquincientos\b", "quinientos", norm)
+    norm = re.sub(r"\bseicientos\b", "seiscientos", norm)
     # 1. Decimal con dígitos (ej. "1.8" o "1,8" o "112")
     m_dig = re.search(r"\b(\d+(?:[.,]\d+)?)\b", norm)
     if m_dig and not re.search(rf"\b(b-|f-|tk-|ft-){re.escape(m_dig.group(1))}", norm):
@@ -248,6 +253,30 @@ class ProcesadorParteVoz:
                 return res.equipos[0].tag, False, dicho
         return None, False, None
 
+    def _inferir_bomba_por_unidad_o_rango(self, oracion_norm: str) -> str | None:
+        """Infiere la bomba según la unidad del manómetro local declarada en /api/planta (planta.yaml)
+        cuando Whisper deforma el alias del equipo pero se conserva la unidad o rango de presión."""
+        unidad_objetivo: str | None = None
+        if re.search(r"\b(psi|libras|libra)\b", oracion_norm):
+            unidad_objetivo = "psi"
+        elif re.search(r"\b(bar|bares)\b", oracion_norm):
+            unidad_objetivo = "bar"
+        elif "descarga" in oracion_norm and re.search(r"\b(kilos|kilo|kilogramos|kg)\b", oracion_norm):
+            unidad_objetivo = "kg/cm2"
+        elif "descarga" in oracion_norm:
+            val_p, _ = extraer_numero_hablado(oracion_norm)
+            if val_p is not None and val_p >= 900.0:
+                unidad_objetivo = "psi"
+
+        if not unidad_objetivo:
+            return None
+        candidatas = [
+            tag
+            for tag, eq in self._equipos_info.items()
+            if eq.tipo == "bomba" and eq.unidad_manometro_local == unidad_objetivo
+        ]
+        return candidatas[0] if len(candidatas) == 1 else None
+
     def _extraer_unidad_presion(self, texto_norm: str, tag: str | None) -> str:
         if re.search(r"\b(psi|libras|libra)\b", texto_norm):
             return "psi"
@@ -294,26 +323,48 @@ class ProcesadorParteVoz:
         texto_norm = re.sub(r"\bambien\b", "tambien", texto_norm)
         texto_norm = re.sub(r"\b(?:fitro|filto|fito)\b", "filtro", texto_norm)
         texto_norm = re.sub(r"\bgolpequeo\b", "golpeteo", texto_norm)
+        texto_norm = re.sub(r"\bfiltro\s+([ab])medio\b", r"filtro \1 me dio", texto_norm)
         texto_norm = re.sub(r"\bfiltro\s+(?:no\s+ve|v|ve|be)\b", "filtro b", texto_norm)
         texto_norm = re.sub(r"\bfiltro\s+ha\b", "filtro a", texto_norm)
+        texto_norm = re.sub(r"\b(?:adelfondo|a del fondo|da del fondo)\b", "la del fondo", texto_norm)
         texto_norm = re.sub(r"\bdel\s+a1\b", "de la uno", texto_norm)
         texto_norm = re.sub(r"\bel\s+a1\b", "la uno", texto_norm)
-        texto_norm = re.sub(r"\bla\s+una\b", "la uno", texto_norm)
-        texto_norm = re.sub(r"\blados\b", "la dos", texto_norm)
+        texto_norm = re.sub(r"\ben\s+el\s+uno\b", "en la uno", texto_norm)
+        texto_norm = re.sub(r"\bla\s+(?:una|humo)\b", "la uno", texto_norm)
+        texto_norm = re.sub(r"\b(?:lados|lado se|dados|tirados)\b", "la dos", texto_norm)
+        texto_norm = re.sub(r"\bla\s+trece\b", "la tres", texto_norm)
+        texto_norm = re.sub(r"\b(?:stein\s*bill|steinmil|esta\s+en\s*bill)\b\s*,?", "esta en mil ", texto_norm)
+        texto_norm = re.sub(r"\bestangui\b", "esta en mil", texto_norm)
         texto_norm = re.sub(r"\bstein\b", "esta en", texto_norm)
+        texto_norm = re.sub(r"\bmil\s+(\d{3})\b", r"1\1", texto_norm)
+        texto_norm = re.sub(r"\bdos\s+mil\s+(\d{3})\b", r"2\1", texto_norm)
+        texto_norm = re.sub(r"\bquincientos\b", "quinientos", texto_norm)
+        texto_norm = re.sub(r"\bseicientos\b", "seiscientos", texto_norm)
         texto_norm = re.sub(r"\bdesparada\b", "disparada", texto_norm)
+        texto_norm = re.sub(r"\b(?:co3|c o tres)\b", "cero tres", texto_norm)
+        texto_norm = re.sub(r"\bco\s*(\d)\b", r"cero \1", texto_norm)
+        texto_norm = re.sub(r"\b3d\s+diferencial\b", "tres de diferencial", texto_norm)
         texto_norm = re.sub(r"(\d+)\s*[°º]", r"\1 grados", texto_norm)
         texto_norm = re.sub(
             r"\b(filtro\s+[ab]|primario|secundario|izquierda|derecha|rodamiento),?\s+medio\b",
             r"\1 me dio",
             texto_norm,
         )
-        # Proteger comas decimales (1,4) y frases compuestas ("parada, en reserva") antes de dividir cláusulas
+        # Proteger comas decimales ("5,2" -> "5.2", "cero, cuatro de diferencial" -> "cero coma cuatro")
+        # y frases compuestas ("parada, en reserva") antes de dividir cláusulas
         texto_div = re.sub(r"(?<=\d),(?=\d)", ".", texto_norm)
+        texto_div = re.sub(
+            r"\b(cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\s*,\s*"
+            r"(cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)"
+            r"(?=\s+(?:de\s+diferencial|metros?|kilos?|bar|bares|kg))",
+            r"\1 coma \2",
+            texto_div,
+        )
         texto_div = re.sub(r"\bparada,\s*en\s+reserva\b", "parada en reserva", texto_div)
         texto_div = re.sub(r"\bdisparada,\s*no\s+arranca\b", "disparada no arranca", texto_div)
 
-        oraciones = [o.strip() for o in re.split(r"[.;,]+", texto_div) if o.strip()]
+        # Dividir por puntuación de cláusula sin partir puntos decimales (ej. "5.2")
+        oraciones = [o.strip() for o in re.split(r"(?<!\d)\.(?!\d)|[;,]+", texto_div) if o.strip()]
         filas: list[FilaParte] = []
         ambiguedad_detectada: dict[str, Any] | None = None
         opciones_tablet: list[str] = []
@@ -335,6 +386,36 @@ class ProcesadorParteVoz:
             if es_amb and tag_forzado:
                 tag, es_amb = tag_forzado, False
 
+            # Clasificación física de la cláusula para prohibir herencia cruzada filtro <-> bomba
+            es_clausula_bomba = any(
+                w in oracion_limpia
+                for w in (
+                    "descarga",
+                    "empaquetadura",
+                    "gotea",
+                    "chorrea",
+                    "rodamiento",
+                    "pistola",
+                    "grado",
+                    "visor",
+                    "aceite",
+                    "correa",
+                    "chillan",
+                    "golpeteo",
+                    "piedras",
+                    "ruido",
+                    "parada",
+                    "reserva",
+                    "mantenimiento",
+                    "disparada",
+                    "no arranca",
+                    "psi",
+                    "libras",
+                )
+            )
+            es_clausula_filtro = "diferencial" in oracion_limpia
+            es_clausula_tanque = "pulmon" in oracion_limpia or "metro" in oracion_limpia or "rebals" in oracion_limpia
+
             if es_amb:
                 res_eq = self.tools.consultar_equipos(ConsultarEquiposInput(consulta=dicho_amb or "la bomba"))
                 ambiguedad_detectada = {
@@ -349,13 +430,28 @@ class ProcesadorParteVoz:
             elif tag:
                 ultimo_tag = tag
             else:
-                tag = ultimo_tag
+                if es_clausula_tanque:
+                    tag = "TK-301"
+                    ultimo_tag = tag
+                elif es_clausula_bomba and not es_clausula_filtro:
+                    tag_inf = self._inferir_bomba_por_unidad_o_rango(oracion_limpia)
+                    if tag_inf:
+                        tag = tag_inf
+                        ultimo_tag = tag
+                    elif ultimo_tag and ultimo_tag.startswith("B-"):
+                        tag = ultimo_tag
+                    else:
+                        tag = None
+                elif es_clausula_filtro:
+                    tag = ultimo_tag if (ultimo_tag and ultimo_tag.startswith("F-")) else None
+                else:
+                    tag = ultimo_tag
 
             if not tag:
                 continue
 
             # 1. Nivel de tanque pulmón (TK-301)
-            if tag == "TK-301" or "pulmon" in oracion_limpia or "metro" in oracion_limpia:
+            if tag == "TK-301" or es_clausula_tanque:
                 val, _ = extraer_numero_hablado(oracion_limpia)
                 obs = "rebalse a pileta" if "rebals" in oracion_limpia else None
                 if val is not None or obs is not None:
@@ -364,8 +460,8 @@ class ProcesadorParteVoz:
                     )
                 continue
 
-            # 2. Presión diferencial de filtro (F-201A / F-201B)
-            if "diferencial" in oracion_limpia or tag in ("F-201A", "F-201B"):
+            # 2. Presión diferencial de filtro (F-201A / F-201B) — nunca sobre cláusulas de bomba
+            if (es_clausula_filtro or tag in ("F-201A", "F-201B")) and not es_clausula_bomba:
                 parte_num = oracion_limpia.split("me dio")[-1] if "me dio" in oracion_limpia else oracion_limpia
                 val, entero_mayor_10 = extraer_numero_hablado(parte_num)
                 if val is not None:
@@ -637,6 +733,33 @@ class ProcesadorParteVoz:
             if not tag:
                 continue
 
+            # Eliminación de fila sobrante ("Lo de la dos no lo dije" / "Lo de el filtro B no lo dije")
+            if any(k in oracion for k in ("no lo dije", "no mencione", "sobra")):
+                filas_tag_num = [f for f in nuevas if f.tag == tag and f.valor is not None]
+                if len(filas_tag_num) > 1:
+                    # Si hay duplicados en el mismo equipo, borrar el que sea físicamente ajeno o el último duplicado
+                    eliminada = False
+                    if tag.startswith("F-"):
+                        for idx_f, f in enumerate(nuevas):
+                            if f.tag == tag and f.valor is not None and f.valor > 10.0:
+                                nuevas.pop(idx_f)
+                                eliminada = True
+                                break
+                    elif tag in self._equipos_info and self._equipos_info[tag].unidad_manometro_local == "psi":
+                        for idx_f, f in enumerate(nuevas):
+                            if f.tag == tag and f.variable == "presion_descarga_local" and f.valor is not None and f.valor < 500.0:
+                                nuevas.pop(idx_f)
+                                eliminada = True
+                                break
+                    if not eliminada:
+                        for idx_f in range(len(nuevas) - 1, -1, -1):
+                            if nuevas[idx_f].tag == tag and nuevas[idx_f].valor is not None:
+                                nuevas.pop(idx_f)
+                                break
+                elif len(filas_tag_num) == 1:
+                    nuevas = [f for f in nuevas if not (f.tag == tag and f.valor is not None)]
+                continue
+
             # Corrección de unidad ("Lo de la dos es en psi, no en kilos")
             if "es en " in oracion:
                 tramo_u = oracion.split("es en ", 1)[1].split(",")[0]
@@ -660,6 +783,25 @@ class ProcesadorParteVoz:
                         var_obj, unidad = "presion_diferencial", "kg/cm2"
                     else:
                         var_obj, unidad = "presion_descarga_local", self._extraer_unidad_presion(tramo_v, tag)
+
+                    # Si el operador dijo "Te faltó <tag>, que estaba en <val>", limpiar posible fila mal atribuida con ese mismo valor en otro equipo
+                    if "te falto" in oracion:
+                        nuevas = [
+                            f
+                            for f in nuevas
+                            if not (
+                                f.tag != tag
+                                and f.valor is not None
+                                and abs(f.valor - float(val)) < 0.2
+                                and (
+                                    (f.tag.startswith("F-") and f.valor > 10.0)
+                                    or (
+                                        f.variable == "presion_descarga_local"
+                                        and sum(1 for x in nuevas if x.tag == f.tag and x.variable == "presion_descarga_local") > 1
+                                    )
+                                )
+                            )
+                        ]
 
                     actualizada = False
                     # 1) Buscar fila exacta del equipo + variable

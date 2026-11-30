@@ -360,3 +360,42 @@ def test_interfaz_humana_flujos_planificador_supervisor_inspector():
     assert ckpts["CORR-2"]["estado_workflow"] == "completado"
     assert ckpts["CORR-3"]["etapa_actual"] == "certificada"
     assert ckpts["CORR-3"]["estado_workflow"] == "completado"
+
+
+# ------------------------------------------------------------------ 4. Reintentos ante WAL recovery de PostgreSQL (sin-luz / F3)
+def test_repositorio_reintenta_arranque_postgres_en_recuperacion_wal(monkeypatch):
+    intentos = {"n": 0}
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *_args, **_kwargs):
+            return None
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FakeCursor()
+
+    def _fake_connect(*_args, **_kwargs):
+        intentos["n"] += 1
+        if intentos["n"] < 3:
+            raise RuntimeError("FATAL: the database system is starting up")
+        return _FakeConn()
+
+    monkeypatch.setattr("sistema.persistencia.repositorio.psycopg.connect", _fake_connect)
+    repo = RepositorioPlanta(database_url="postgresql://planta:planta@postgres:5432/planta", usar_memoria=False)
+    repo.inicializar_esquema(reintentos=5, espera_s=0.01)
+
+    assert intentos["n"] == 3
+    assert repo.usar_memoria is False
+

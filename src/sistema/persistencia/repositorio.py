@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -106,119 +107,139 @@ class RepositorioPlanta:
         self._mem_cola_analisis: dict[str, ItemColaAnalisis] = {}
         self._mem_trazas_llm: list[dict[str, Any]] = []
 
-    def inicializar_esquema(self) -> None:
+    def inicializar_esquema(self, reintentos: int = 20, espera_s: float = 0.5) -> None:
         if self.usar_memoria:
             return
-        try:
-            with psycopg.connect(self.conninfo, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-                    cur.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS conversaciones_notas (
-                            nota_id TEXT PRIMARY KEY,
-                            recorrida_id TEXT NOT NULL,
-                            ts_nota TEXT NOT NULL,
-                            operador TEXT NOT NULL,
-                            audio_url TEXT,
-                            fotos JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            texto_transcripto TEXT NOT NULL DEFAULT '',
-                            estado TEXT NOT NULL DEFAULT 'Borrador',
-                            intento INTEGER NOT NULL DEFAULT 0,
-                            ultimo_mensaje_tablet_id TEXT,
-                            filas JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            ambiguedad_pendiente JSONB,
-                            actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_conv_msg_tablet
-                            ON conversaciones_notas(ultimo_mensaje_tablet_id);
+        ultimo_error: Exception | None = None
+        for intento in range(1, max(1, reintentos) + 1):
+            try:
+                with psycopg.connect(self.conninfo, autocommit=True) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
+                        cur.execute(
+                            """
+                            CREATE TABLE IF NOT EXISTS conversaciones_notas (
+                                nota_id TEXT PRIMARY KEY,
+                                recorrida_id TEXT NOT NULL,
+                                ts_nota TEXT NOT NULL,
+                                operador TEXT NOT NULL,
+                                audio_url TEXT,
+                                fotos JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                texto_transcripto TEXT NOT NULL DEFAULT '',
+                                estado TEXT NOT NULL DEFAULT 'Borrador',
+                                intento INTEGER NOT NULL DEFAULT 0,
+                                ultimo_mensaje_tablet_id TEXT,
+                                filas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                ambiguedad_pendiente JSONB,
+                                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_conv_msg_tablet
+                                ON conversaciones_notas(ultimo_mensaje_tablet_id);
 
-                        CREATE TABLE IF NOT EXISTS eventos_planta (
-                            evento_id TEXT PRIMARY KEY,
-                            ts_evento TEXT NOT NULL,
-                            tipo TEXT NOT NULL,
-                            equipo TEXT,
-                            origen TEXT NOT NULL,
-                            nota_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            resumen TEXT NOT NULL,
-                            payload JSONB NOT NULL,
-                            sincronizado BOOLEAN NOT NULL DEFAULT TRUE,
-                            creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
+                            CREATE TABLE IF NOT EXISTS eventos_planta (
+                                evento_id TEXT PRIMARY KEY,
+                                ts_evento TEXT NOT NULL,
+                                tipo TEXT NOT NULL,
+                                equipo TEXT,
+                                origen TEXT NOT NULL,
+                                nota_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                resumen TEXT NOT NULL,
+                                payload JSONB NOT NULL,
+                                sincronizado BOOLEAN NOT NULL DEFAULT TRUE,
+                                creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
 
-                        CREATE TABLE IF NOT EXISTS ordenes_trabajo (
-                            orden_id TEXT PRIMARY KEY,
-                            correlation_id TEXT NOT NULL,
-                            ts_orden TEXT NOT NULL,
-                            estado TEXT NOT NULL,
-                            equipo TEXT NOT NULL,
-                            tareas JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            detiene_equipo BOOLEAN NOT NULL DEFAULT TRUE,
-                            reduce_inyeccion BOOLEAN NOT NULL DEFAULT FALSE,
-                            ejecutor TEXT NOT NULL DEFAULT 'propio',
-                            repuestos JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            motivo TEXT,
-                            habilita TEXT,
-                            monto_habilita_usd DOUBLE PRECISION,
-                            evento_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            citas_validadas JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            dano_estructural_grave BOOLEAN NOT NULL DEFAULT FALSE,
-                            analisis_resumen JSONB NOT NULL DEFAULT '{}'::jsonb,
-                            fotos_analizadas JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            cierre_datos JSONB,
-                            diferencias_cierre JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
-                        CREATE INDEX IF NOT EXISTS idx_ordenes_equipo_estado
-                            ON ordenes_trabajo(equipo, estado);
-                        CREATE INDEX IF NOT EXISTS idx_ordenes_correlation
-                            ON ordenes_trabajo(correlation_id);
+                            CREATE TABLE IF NOT EXISTS ordenes_trabajo (
+                                orden_id TEXT PRIMARY KEY,
+                                correlation_id TEXT NOT NULL,
+                                ts_orden TEXT NOT NULL,
+                                estado TEXT NOT NULL,
+                                equipo TEXT NOT NULL,
+                                tareas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                detiene_equipo BOOLEAN NOT NULL DEFAULT TRUE,
+                                reduce_inyeccion BOOLEAN NOT NULL DEFAULT FALSE,
+                                ejecutor TEXT NOT NULL DEFAULT 'propio',
+                                repuestos JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                motivo TEXT,
+                                habilita TEXT,
+                                monto_habilita_usd DOUBLE PRECISION,
+                                evento_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                citas_validadas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                dano_estructural_grave BOOLEAN NOT NULL DEFAULT FALSE,
+                                analisis_resumen JSONB NOT NULL DEFAULT '{}'::jsonb,
+                                fotos_analizadas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                cierre_datos JSONB,
+                                diferencias_cierre JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            CREATE INDEX IF NOT EXISTS idx_ordenes_equipo_estado
+                                ON ordenes_trabajo(equipo, estado);
+                            CREATE INDEX IF NOT EXISTS idx_ordenes_correlation
+                                ON ordenes_trabajo(correlation_id);
 
-                        CREATE TABLE IF NOT EXISTS checkpoints_workflow (
-                            correlation_id TEXT PRIMARY KEY,
-                            evento_id TEXT NOT NULL,
-                            orden_id TEXT,
-                            cierre_id TEXT,
-                            etapa_actual TEXT NOT NULL,
-                            estado_workflow TEXT NOT NULL DEFAULT 'activo',
-                            payload_estado JSONB NOT NULL DEFAULT '{}'::jsonb,
-                            reintentos INTEGER NOT NULL DEFAULT 0,
-                            actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
+                            CREATE TABLE IF NOT EXISTS checkpoints_workflow (
+                                correlation_id TEXT PRIMARY KEY,
+                                evento_id TEXT NOT NULL,
+                                orden_id TEXT,
+                                cierre_id TEXT,
+                                etapa_actual TEXT NOT NULL,
+                                estado_workflow TEXT NOT NULL DEFAULT 'activo',
+                                payload_estado JSONB NOT NULL DEFAULT '{}'::jsonb,
+                                reintentos INTEGER NOT NULL DEFAULT 0,
+                                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
 
-                        CREATE TABLE IF NOT EXISTS cola_eventos_analisis (
-                            evento_id TEXT PRIMARY KEY,
-                            correlation_id TEXT NOT NULL,
-                            contexto_json JSONB NOT NULL,
-                            procesado BOOLEAN NOT NULL DEFAULT FALSE,
-                            requiere_enlace BOOLEAN NOT NULL DEFAULT FALSE,
-                            intentos INTEGER NOT NULL DEFAULT 0,
-                            ultimo_error TEXT,
-                            creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
+                            CREATE TABLE IF NOT EXISTS cola_eventos_analisis (
+                                evento_id TEXT PRIMARY KEY,
+                                correlation_id TEXT NOT NULL,
+                                contexto_json JSONB NOT NULL,
+                                procesado BOOLEAN NOT NULL DEFAULT FALSE,
+                                requiere_enlace BOOLEAN NOT NULL DEFAULT FALSE,
+                                intentos INTEGER NOT NULL DEFAULT 0,
+                                ultimo_error TEXT,
+                                creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
 
-                        CREATE TABLE IF NOT EXISTS trazas_llm (
-                            id SERIAL PRIMARY KEY,
-                            correlation_id TEXT NOT NULL,
-                            orden_id TEXT,
-                            paso TEXT NOT NULL,
-                            modelo TEXT NOT NULL,
-                            proveedor TEXT NOT NULL,
-                            herramientas JSONB NOT NULL DEFAULT '[]'::jsonb,
-                            tokens_entrada INTEGER NOT NULL DEFAULT 0,
-                            tokens_salida INTEGER NOT NULL DEFAULT 0,
-                            costo_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-                            latencia_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-                            exito BOOLEAN NOT NULL DEFAULT TRUE,
-                            error TEXT,
-                            creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                        );
-                        """
+                            CREATE TABLE IF NOT EXISTS trazas_llm (
+                                id SERIAL PRIMARY KEY,
+                                correlation_id TEXT NOT NULL,
+                                orden_id TEXT,
+                                paso TEXT NOT NULL,
+                                modelo TEXT NOT NULL,
+                                proveedor TEXT NOT NULL,
+                                herramientas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                tokens_entrada INTEGER NOT NULL DEFAULT 0,
+                                tokens_salida INTEGER NOT NULL DEFAULT 0,
+                                costo_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                                latencia_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                                exito BOOLEAN NOT NULL DEFAULT TRUE,
+                                error TEXT,
+                                creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            );
+                            """
+                        )
+                log.info(
+                    "Esquema PostgreSQL (Entrega 1 + Durabilidad Entrega 2) inicializado correctamente (intento %d).",
+                    intento,
+                )
+                return
+            except Exception as e:
+                ultimo_error = e
+                if intento < reintentos:
+                    log.info(
+                        "Esperando a PostgreSQL (intento %d/%d): %s",
+                        intento,
+                        reintentos,
+                        e,
                     )
-            log.info("Esquema PostgreSQL (Entrega 1 + Durabilidad Entrega 2) inicializado correctamente.")
-        except Exception as e:
-            log.warning("No se pudo conectar a PostgreSQL (%s). Usando almacenamiento en memoria.", e)
-            self.usar_memoria = True
+                    time.sleep(espera_s)
+
+        log.warning(
+            "No se pudo conectar a PostgreSQL tras %d intentos (%s). Usando almacenamiento en memoria.",
+            reintentos,
+            ultimo_error,
+        )
+        self.usar_memoria = True
 
     # ------------------------------------------------------------------ Conversaciones de notas
     def guardar_conversacion(self, conv: EstadoConversacionNota) -> None:
