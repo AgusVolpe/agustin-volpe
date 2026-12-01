@@ -208,14 +208,24 @@ class RepositorioPlanta:
                                 modelo TEXT NOT NULL,
                                 proveedor TEXT NOT NULL,
                                 herramientas JSONB NOT NULL DEFAULT '[]'::jsonb,
+                                herramientas_detalle JSONB NOT NULL DEFAULT '[]'::jsonb,
                                 tokens_entrada INTEGER NOT NULL DEFAULT 0,
                                 tokens_salida INTEGER NOT NULL DEFAULT 0,
                                 costo_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                                costo_ref_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
                                 latencia_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                                ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                                cache_hit BOOLEAN NOT NULL DEFAULT FALSE,
+                                tokens_ahorrados_contexto INTEGER NOT NULL DEFAULT 0,
                                 exito BOOLEAN NOT NULL DEFAULT TRUE,
                                 error TEXT,
                                 creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
                             );
+                            ALTER TABLE trazas_llm ADD COLUMN IF NOT EXISTS herramientas_detalle JSONB NOT NULL DEFAULT '[]'::jsonb;
+                            ALTER TABLE trazas_llm ADD COLUMN IF NOT EXISTS costo_ref_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0;
+                            ALTER TABLE trazas_llm ADD COLUMN IF NOT EXISTS ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0;
+                            ALTER TABLE trazas_llm ADD COLUMN IF NOT EXISTS cache_hit BOOLEAN NOT NULL DEFAULT FALSE;
+                            ALTER TABLE trazas_llm ADD COLUMN IF NOT EXISTS tokens_ahorrados_contexto INTEGER NOT NULL DEFAULT 0;
                             """
                         )
                 log.info(
@@ -715,7 +725,7 @@ class RepositorioPlanta:
                                requiere_enlace, intentos, ultimo_error
                         FROM cola_eventos_analisis
                         WHERE procesado = FALSE AND intentos < 3
-                        ORDER BY creado_en ASC
+                        ORDER BY creado_en ASC, evento_id ASC
                         """
                     )
                 else:
@@ -725,7 +735,7 @@ class RepositorioPlanta:
                                requiere_enlace, intentos, ultimo_error
                         FROM cola_eventos_analisis
                         WHERE procesado = FALSE AND requiere_enlace = FALSE AND intentos < 3
-                        ORDER BY creado_en ASC
+                        ORDER BY creado_en ASC, evento_id ASC
                         """
                     )
                 return [
@@ -763,7 +773,7 @@ class RepositorioPlanta:
                     (procesado, error, evento_id),
                 )
 
-    # ------------------------------------------------------------------ Trazas LLM (Requisito F)
+    # ------------------------------------------------------------------ Trazas de Decisiones y Costos (Requisito F · Entrega 3)
     def registrar_traza_llm(
         self,
         correlation_id: str,
@@ -771,10 +781,15 @@ class RepositorioPlanta:
         modelo: str,
         proveedor: str,
         herramientas: list[str] | None = None,
+        herramientas_detalle: list[dict[str, Any]] | None = None,
         tokens_entrada: int = 0,
         tokens_salida: int = 0,
         costo_usd: float = 0.0,
+        costo_ref_usd: float = 0.0,
         latencia_ms: float = 0.0,
+        ttft_ms: float = 0.0,
+        cache_hit: bool = False,
+        tokens_ahorrados_contexto: int = 0,
         exito: bool = True,
         error: str | None = None,
         orden_id: str | None = None,
@@ -786,10 +801,15 @@ class RepositorioPlanta:
             "modelo": modelo,
             "proveedor": proveedor,
             "herramientas": list(herramientas or []),
+            "herramientas_detalle": list(herramientas_detalle or []),
             "tokens_entrada": tokens_entrada,
             "tokens_salida": tokens_salida,
             "costo_usd": costo_usd,
+            "costo_ref_usd": costo_ref_usd,
             "latencia_ms": latencia_ms,
+            "ttft_ms": ttft_ms,
+            "cache_hit": cache_hit,
+            "tokens_ahorrados_contexto": tokens_ahorrados_contexto,
             "exito": exito,
             "error": error,
         }
@@ -802,9 +822,18 @@ class RepositorioPlanta:
                 cur.execute(
                     """
                     INSERT INTO trazas_llm (
-                        correlation_id, orden_id, paso, modelo, proveedor, herramientas,
-                        tokens_entrada, tokens_salida, costo_usd, latencia_ms, exito, error
-                    ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)
+                        correlation_id, orden_id, paso, modelo, proveedor,
+                        herramientas, herramientas_detalle,
+                        tokens_entrada, tokens_salida, costo_usd, costo_ref_usd,
+                        latencia_ms, ttft_ms, cache_hit, tokens_ahorrados_contexto,
+                        exito, error
+                    ) VALUES (
+                        %s, %s, %s, %s, %s,
+                        %s::jsonb, %s::jsonb,
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s
+                    )
                     """,
                     (
                         correlation_id,
@@ -812,41 +841,66 @@ class RepositorioPlanta:
                         paso,
                         modelo,
                         proveedor,
-                        json.dumps(registro["herramientas"]),
+                        json.dumps(registro["herramientas"], ensure_ascii=False),
+                        json.dumps(registro["herramientas_detalle"], ensure_ascii=False),
                         tokens_entrada,
                         tokens_salida,
                         costo_usd,
+                        costo_ref_usd,
                         latencia_ms,
+                        ttft_ms,
+                        cache_hit,
+                        tokens_ahorrados_contexto,
                         exito,
                         error,
                     ),
                 )
 
-    def listar_trazas_llm(self, correlation_id: str | None = None) -> list[dict[str, Any]]:
+    def listar_trazas_llm(
+        self,
+        correlation_id: str | None = None,
+        orden_id: str | None = None,
+        paso: str | None = None,
+        limite: int = 200,
+    ) -> list[dict[str, Any]]:
         if self.usar_memoria:
+            salida = list(self._mem_trazas_llm)
             if correlation_id:
-                return [t for t in self._mem_trazas_llm if t["correlation_id"] == correlation_id]
-            return list(self._mem_trazas_llm)
+                salida = [t for t in salida if t["correlation_id"] == correlation_id]
+            if orden_id:
+                salida = [t for t in salida if t.get("orden_id") == orden_id]
+            if paso:
+                salida = [t for t in salida if t.get("paso") == paso]
+            return salida[-limite:] if limite else salida
+
+        conds: list[str] = []
+        params: list[Any] = []
+        if correlation_id:
+            conds.append("correlation_id = %s")
+            params.append(correlation_id)
+        if orden_id:
+            conds.append("orden_id = %s")
+            params.append(orden_id)
+        if paso:
+            conds.append("paso = %s")
+            params.append(paso)
+        where_sql = (" WHERE " + " AND ".join(conds)) if conds else ""
+        order_sql = " ORDER BY id ASC" if (correlation_id or orden_id) else " ORDER BY id DESC"
+        limit_sql = f" LIMIT {int(limite)}" if limite else ""
 
         with psycopg.connect(self.conninfo) as conn:
             with conn.cursor() as cur:
-                if correlation_id:
-                    cur.execute(
-                        """
-                        SELECT correlation_id, orden_id, paso, modelo, proveedor, herramientas,
-                               tokens_entrada, tokens_salida, costo_usd, latencia_ms, exito, error
-                        FROM trazas_llm WHERE correlation_id = %s ORDER BY id ASC
-                        """,
-                        (correlation_id,),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT correlation_id, orden_id, paso, modelo, proveedor, herramientas,
-                               tokens_entrada, tokens_salida, costo_usd, latencia_ms, exito, error
-                        FROM trazas_llm ORDER BY id DESC LIMIT 100
-                        """
-                    )
+                cur.execute(
+                    f"""
+                    SELECT correlation_id, orden_id, paso, modelo, proveedor,
+                           herramientas, herramientas_detalle,
+                           tokens_entrada, tokens_salida, costo_usd, costo_ref_usd,
+                           latencia_ms, ttft_ms, cache_hit, tokens_ahorrados_contexto,
+                           exito, error
+                    FROM trazas_llm{where_sql}{order_sql}{limit_sql}
+                    """,
+                    tuple(params),
+                )
                 return [
                     {
                         "correlation_id": r[0],
@@ -855,12 +909,87 @@ class RepositorioPlanta:
                         "modelo": r[3],
                         "proveedor": r[4],
                         "herramientas": r[5] if isinstance(r[5], list) else json.loads(r[5] or "[]"),
-                        "tokens_entrada": r[6],
-                        "tokens_salida": r[7],
-                        "costo_usd": r[8],
-                        "latencia_ms": r[9],
-                        "exito": r[10],
-                        "error": r[11],
+                        "herramientas_detalle": r[6] if isinstance(r[6], list) else json.loads(r[6] or "[]"),
+                        "tokens_entrada": r[7],
+                        "tokens_salida": r[8],
+                        "costo_usd": r[9],
+                        "costo_ref_usd": r[10],
+                        "latencia_ms": r[11],
+                        "ttft_ms": r[12],
+                        "cache_hit": bool(r[13]),
+                        "tokens_ahorrados_contexto": int(r[14] or 0),
+                        "exito": r[15],
+                        "error": r[16],
                     }
                     for r in cur.fetchall()
                 ]
+
+    def resumen_costos_y_trazas(self) -> dict[str, Any]:
+        """Consolida métricas de tokens, costos, latencias, cache y proyección a 1.000 notas (Entrega 3 · 4.4)."""
+        trazas = self.listar_trazas_llm(limite=5000)
+        n_ordenes = len(self.listar_ordenes())
+        n_notas = len(
+            {
+                t["correlation_id"]
+                for t in trazas
+                if t.get("paso") in ("transcripcion_y_parte", "alerta_seguridad")
+            }
+        )
+        tok_in_tot = sum(int(t.get("tokens_entrada") or 0) for t in trazas)
+        tok_out_tot = sum(int(t.get("tokens_salida") or 0) for t in trazas)
+        costo_real_tot = round(sum(float(t.get("costo_usd") or 0.0) for t in trazas), 6)
+        costo_ref_tot = round(sum(float(t.get("costo_ref_usd") or 0.0) for t in trazas), 6)
+        cache_hits = sum(1 for t in trazas if t.get("cache_hit"))
+        tok_ahorrados = sum(int(t.get("tokens_ahorrados_contexto") or 0) for t in trazas)
+
+        por_modelo: dict[str, dict[str, Any]] = {}
+        for t in trazas:
+            m = str(t.get("modelo") or "desconocido")
+            acc = por_modelo.setdefault(
+                m,
+                {
+                    "llamadas": 0,
+                    "exitos": 0,
+                    "cache_hits": 0,
+                    "tokens_entrada": 0,
+                    "tokens_salida": 0,
+                    "costo_usd": 0.0,
+                    "costo_ref_usd": 0.0,
+                    "latencia_ms_total": 0.0,
+                    "ttft_ms_total": 0.0,
+                },
+            )
+            acc["llamadas"] += 1
+            if t.get("exito"):
+                acc["exitos"] += 1
+            if t.get("cache_hit"):
+                acc["cache_hits"] += 1
+            acc["tokens_entrada"] += int(t.get("tokens_entrada") or 0)
+            acc["tokens_salida"] += int(t.get("tokens_salida") or 0)
+            acc["costo_usd"] = round(acc["costo_usd"] + float(t.get("costo_usd") or 0.0), 6)
+            acc["costo_ref_usd"] = round(acc["costo_ref_usd"] + float(t.get("costo_ref_usd") or 0.0), 6)
+            acc["latencia_ms_total"] = round(acc["latencia_ms_total"] + float(t.get("latencia_ms") or 0.0), 2)
+            acc["ttft_ms_total"] = round(acc["ttft_ms_total"] + float(t.get("ttft_ms") or 0.0), 2)
+
+        for acc in por_modelo.values():
+            n = max(1, acc["llamadas"])
+            acc["latencia_ms_media"] = round(acc["latencia_ms_total"] / n, 1)
+            acc["ttft_ms_media"] = round(acc["ttft_ms_total"] / n, 1)
+
+        base_notas = max(1, n_notas)
+        base_ordenes = max(1, n_ordenes)
+        return {
+            "total_trazas": len(trazas),
+            "notas_procesadas": n_notas,
+            "ordenes_generadas": n_ordenes,
+            "tokens_entrada_total": tok_in_tot,
+            "tokens_salida_total": tok_out_tot,
+            "costo_free_tier_usd": costo_real_tot,
+            "costo_ref_total_usd": costo_ref_tot,
+            "costo_ref_por_nota_usd": round(costo_ref_tot / base_notas, 6),
+            "costo_ref_por_orden_usd": round(costo_ref_tot / base_ordenes, 6),
+            "presupuesto_ref_1000_notas_usd": round((costo_ref_tot / base_notas) * 1000.0, 4),
+            "cache_hits": cache_hits,
+            "tokens_ahorrados_contexto": tok_ahorrados,
+            "por_modelo": por_modelo,
+        }

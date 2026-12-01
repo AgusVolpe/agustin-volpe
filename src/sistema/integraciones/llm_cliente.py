@@ -48,8 +48,31 @@ class SalidaAnalisisLLM(BaseModel):
     resumen_tecnico: str = ""
 
 
+# Tarifas comerciales de referencia (USD / 1M tokens) para presupuesto de 1.000 notas (Entrega 3 · 4.4).
+# En local (Ollama/Whisper/código) y NVIDIA NIM Free Tier el gasto facturado real es USD 0.00;
+# estas tarifas permiten proyectar el costo equivalente en producción y comparar modelos.
+TARIFAS_REF_USD_POR_1M: dict[str, dict[str, float]] = {
+    "nvidia/nemotron-3.5-bolt-e4b": {"input": 0.08, "output": 0.24},
+    "nvidia/nemotron-3.5-lightning-30b-a3b": {"input": 0.15, "output": 0.60},
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {"input": 0.20, "output": 0.80},
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": {"input": 0.45, "output": 1.80},
+    "nvidia/nemotron-3-ultra-550b-a55b": {"input": 0.90, "output": 3.00},
+}
+
+
+def calcular_costo_ref_usd(modelo: str, tokens_entrada: int, tokens_salida: int) -> float:
+    """Calcula el costo comercial de referencia (USD) según modelo y tokens consumidos."""
+    tarifa = TARIFAS_REF_USD_POR_1M.get(modelo)
+    if not tarifa:
+        return 0.0
+    return round(
+        (tokens_entrada * tarifa["input"] + tokens_salida * tarifa["output"]) / 1_000_000.0,
+        7,
+    )
+
+
 class TrazaInvocacionLLM(BaseModel):
-    """Registro auditable de cada llamada a un modelo (requisito F · Trazabilidad)."""
+    """Registro auditable de cada decisión o llamada a modelo (requisito F · Entrega 3)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -57,10 +80,15 @@ class TrazaInvocacionLLM(BaseModel):
     modelo: str
     proveedor: str
     herramientas_usadas: list[str] = Field(default_factory=list)
+    herramientas_detalle: list[dict[str, Any]] = Field(default_factory=list)
     tokens_entrada: int = 0
     tokens_salida: int = 0
     costo_usd: float = 0.0
+    costo_ref_usd: float = 0.0
     latencia_ms: float = 0.0
+    ttft_ms: float = 0.0
+    cache_hit: bool = False
+    tokens_ahorrados_contexto: int = 0
     exito: bool = True
     error: str | None = None
 
@@ -107,10 +135,12 @@ class ClienteLLMLocal:
         prompt_sistema: str,
         prompt_usuario: str,
         herramientas_contexto: list[str] | None = None,
+        herramientas_detalle: list[dict[str, Any]] | None = None,
     ) -> tuple[SalidaAnalisisLLM | None, TrazaInvocacionLLM]:
         """Invoca al LLM local en Ollama pidiendo JSON estricto según `SalidaAnalisisLLM`."""
         t0 = time.perf_counter()
         tools_list = list(herramientas_contexto or [])
+        tools_det = list(herramientas_detalle or [])
 
         if not self.habilitar_ollama:
             return None, TrazaInvocacionLLM(
@@ -118,6 +148,7 @@ class ClienteLLMLocal:
                 modelo=self.settings.llm_local_model,
                 proveedor="ollama-deshabilitado",
                 herramientas_usadas=tools_list,
+                herramientas_detalle=tools_det,
                 latencia_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                 exito=False,
                 error="Ollama deshabilitado explícitamente en esta instancia.",
@@ -153,21 +184,28 @@ class ClienteLLMLocal:
 
             tok_in = int(body.get("prompt_eval_count", 0))
             tok_out = int(body.get("eval_count", 0))
+            prompt_eval_ns = int(body.get("prompt_eval_duration", 0))
+            load_ns = int(body.get("load_duration", 0))
+            ttft_ms = round((load_ns + prompt_eval_ns) / 1e6, 2) if (load_ns or prompt_eval_ns) else 0.0
             traza = TrazaInvocacionLLM(
                 paso="analisis_anomalia",
                 modelo=self.settings.llm_local_model,
                 proveedor="ollama-local",
                 herramientas_usadas=tools_list,
+                herramientas_detalle=tools_det,
                 tokens_entrada=tok_in,
                 tokens_salida=tok_out,
                 costo_usd=0.0,
+                costo_ref_usd=0.0,
                 latencia_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                ttft_ms=ttft_ms,
                 exito=True,
             )
             log.info(
-                "Ollama (%s) OK en %.0f ms (%d in / %d out tok) -> falla=%s tareas=%s",
+                "Ollama (%s) OK en %.0f ms (TTFT %.0f ms, %d in / %d out tok) -> falla=%s tareas=%s",
                 self.settings.llm_local_model,
                 traza.latencia_ms,
+                ttft_ms,
                 tok_in,
                 tok_out,
                 salida.falla_principal,
@@ -183,6 +221,7 @@ class ClienteLLMLocal:
             modelo=self.settings.llm_local_model,
             proveedor="ollama-local",
             herramientas_usadas=tools_list,
+            herramientas_detalle=tools_det,
             latencia_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             exito=False,
             error=ultimo_error,

@@ -308,5 +308,5 @@ def test_workflow_con_llm_mockeado_pasa_por_revisor_y_sanea_errores(
     assert [r.codigo for r in res.orden_final.repuestos] == ["TX-EMP-KIT"]
     assert "TX350-D §8.3" in res.citas_validadas
     assert "TX350-C §8.3" not in res.citas_validadas
-    assert len(res.trazas_llm) == 1
+    assert [t.paso for t in res.trazas_llm] == ["analisis_anomalia", "revisor_orden", "reglas_aprobacion"]
     assert res.trazas_llm[0].tokens_entrada == 420

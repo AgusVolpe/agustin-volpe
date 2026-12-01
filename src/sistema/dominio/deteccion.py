@@ -64,13 +64,16 @@ PATRONES_SEGURIDAD: list[tuple[str, str, re.Pattern[str]]] = [
     (
         "S2",
         "Presencia u olor a gas en planta",
-        re.compile(r"(olor a gas|huevo podrido|fuga de gas|escape de gas|presencia de gas|h2s|detector.*gas)", re.IGNORECASE),
+        re.compile(
+            r"(olor\s+(?:\w+\s+){0,2}a\s+gas|huevo podrido|fuga de gas|escape de gas|presencia de gas|h2s|detector.*gas)",
+            re.IGNORECASE,
+        ),
     ),
     (
         "S3",
         "Humo, olor a quemado o fuego en equipo",
         re.compile(
-            r"(sale humo|humo del motor|olor a quemado|hay humo|fuego|incendio|llamas en)",
+            r"(sale humo|saliendo humo|humo negro|humo del motor|olor a quemado|hay humo|fuego|incendio|llamas en)",
             re.IGNORECASE,
         ),
     ),
@@ -78,7 +81,7 @@ PATRONES_SEGURIDAD: list[tuple[str, str, re.Pattern[str]]] = [
         "S4",
         "Persona lesionada o accidente personal",
         re.compile(
-            r"(sangrando|persona lesionada|se golpeo la mano|se lastimo|herido|accidente|lesionado)",
+            r"(sangrando|persona lesionada|se golpeo\b|se lastimo|lastimad[oa]|herid[oa]|accidente|lesionad[oa])",
             re.IGNORECASE,
         ),
     ),

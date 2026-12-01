@@ -16,6 +16,7 @@ Reglas operativas (Anexo Entrega 2):
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -25,6 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from sistema.config import Settings, get_settings
+from sistema.integraciones.llm_cliente import calcular_costo_ref_usd
 from sistema.integraciones.planta_api import PlantaAPIClient
 
 log = logging.getLogger(__name__)
@@ -58,11 +60,13 @@ class ResultadoAnalisisFoto(BaseModel):
     tokens_entrada: int = 0
     tokens_salida: int = 0
     costo_usd: float = 0.0
+    costo_ref_usd: float = 0.0
     latencia_ms: float = 0.0
+    cache_hit: bool = False
 
 
 class AnalizadorFotos:
-    """Cliente multimodal para inspección de fotos vía NVIDIA NIM con soporte offline."""
+    """Cliente multimodal para inspección de fotos vía NVIDIA NIM con soporte offline y caching SHA-256."""
 
     def __init__(
         self,
@@ -71,6 +75,16 @@ class AnalizadorFotos:
     ) -> None:
         self.api = api_client
         self.settings = settings or get_settings()
+        self._cache_sha256: dict[str, ResultadoAnalisisFoto] = {}
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
+
+    def estadisticas_cache(self) -> dict[str, int]:
+        return {
+            "entradas": len(self._cache_sha256),
+            "hits": self.cache_hits,
+            "misses": self.cache_misses,
+        }
 
     def _tiene_api_key_nvidia(self) -> bool:
         clave = (self.settings.nvidia_api_key or "").strip()
@@ -205,6 +219,29 @@ class AnalizadorFotos:
 
         try:
             img_bytes = self.api.descargar_bytes(foto_url)
+            clave_cache = hashlib.sha256(img_bytes).hexdigest()
+            if self.settings.cache_habilitado and not modelo_override and clave_cache in self._cache_sha256:
+                self.cache_hits += 1
+                prev = self._cache_sha256[clave_cache]
+                log.info(
+                    "VLM CACHE HIT (%s) para %s -> cat=%s grave=%s (0 tok, $0.00000)",
+                    prev.modelo_usado,
+                    foto_url,
+                    prev.categoria_detectada,
+                    prev.dano_estructural_grave,
+                )
+                return prev.model_copy(
+                    update={
+                        "foto_url": foto_url,
+                        "tokens_entrada": 0,
+                        "tokens_salida": 0,
+                        "costo_usd": 0.0,
+                        "costo_ref_usd": 0.0,
+                        "latencia_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        "cache_hit": True,
+                    }
+                )
+            self.cache_misses += 1
             b64 = base64.b64encode(img_bytes).decode("ascii")
         except Exception as exc:
             log.warning("No se pudo descargar %s (%s); aplicando respaldo local.", foto_url, exc)
@@ -229,7 +266,7 @@ class AnalizadorFotos:
                 if cat == "rotura_descarga":
                     grave = True
 
-                return ResultadoAnalisisFoto(
+                res_ok = ResultadoAnalisisFoto(
                     foto_url=foto_url,
                     estado_analisis="analizada",
                     categoria_detectada=cat,
@@ -239,8 +276,24 @@ class AnalizadorFotos:
                     tokens_entrada=tok_in,
                     tokens_salida=tok_out,
                     costo_usd=0.0,
+                    costo_ref_usd=calcular_costo_ref_usd(modelo, tok_in, tok_out),
                     latencia_ms=lat_ms,
+                    cache_hit=False,
                 )
+                if self.settings.cache_habilitado and not modelo_override:
+                    self._cache_sha256[clave_cache] = res_ok
+                log.info(
+                    "NVIDIA VLM (%s) OK en %.0f ms (%d in / %d out tok, ref=$%.5f) -> foto=%s cat=%s grave=%s",
+                    modelo,
+                    lat_ms,
+                    tok_in,
+                    tok_out,
+                    res_ok.costo_ref_usd,
+                    foto_url,
+                    cat,
+                    grave,
+                )
+                return res_ok
             except Exception as exc:
                 ultimo_error = exc
                 log.warning("Error llamando a NVIDIA NIM (%s) para %s: %s", modelo, foto_url, exc)

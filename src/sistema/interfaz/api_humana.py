@@ -248,8 +248,22 @@ def crear_app_humana(
         ]
 
     @app.get("/api/trazas")
-    def listar_trazas(correlation_id: str | None = None) -> list[dict[str, Any]]:
-        return repo.listar_trazas_llm(correlation_id=correlation_id)
+    def listar_trazas(
+        correlation_id: str | None = None,
+        orden_id: str | None = None,
+        paso: str | None = None,
+        limite: int = 200,
+    ) -> list[dict[str, Any]]:
+        return repo.listar_trazas_llm(
+            correlation_id=correlation_id,
+            orden_id=orden_id,
+            paso=paso,
+            limite=limite,
+        )
+
+    @app.get("/api/costos")
+    def resumen_costos() -> dict[str, Any]:
+        return repo.resumen_costos_y_trazas()
 
     # ------------------------------------------------------------------ Planificador: Aprobar / Rechazar
     @app.post("/api/ordenes/{orden_id}/aprobar")

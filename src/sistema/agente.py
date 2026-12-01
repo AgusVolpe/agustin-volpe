@@ -394,7 +394,7 @@ class AgentePlanta:
         """Guarda trazas LLM/VLM, aplica deduplicación E3/F3, persiste orden + checkpoint y publica MQTT."""
         orden_id_traza = res.orden_final.id if res.orden_final else None
 
-        # 1. Trazabilidad auditable de cada llamada LLM y VLM
+        # 1. Trazabilidad auditable de cada decisión, herramienta (con argumentos), LLM y VLM (Entrega 3 · F)
         for traza in res.trazas_llm:
             self.repo.registrar_traza_llm(
                 correlation_id=res.correlation_id,
@@ -403,10 +403,15 @@ class AgentePlanta:
                 modelo=traza.modelo,
                 proveedor=traza.proveedor,
                 herramientas=traza.herramientas_usadas,
+                herramientas_detalle=traza.herramientas_detalle,
                 tokens_entrada=traza.tokens_entrada,
                 tokens_salida=traza.tokens_salida,
                 costo_usd=traza.costo_usd,
+                costo_ref_usd=traza.costo_ref_usd,
                 latencia_ms=traza.latencia_ms,
+                ttft_ms=traza.ttft_ms,
+                cache_hit=traza.cache_hit,
+                tokens_ahorrados_contexto=traza.tokens_ahorrados_contexto,
                 exito=traza.exito,
                 error=traza.error,
             )
@@ -416,12 +421,26 @@ class AgentePlanta:
                 orden_id=orden_id_traza,
                 paso="analisis_foto_vlm",
                 modelo=foto.modelo_usado,
-                proveedor="nvidia_nim" if foto.modelo_usado not in ("ninguno", "heuristica_local") else "local",
+                proveedor="nvidia-nim-cloud" if foto.modelo_usado not in ("ninguno", "heuristica_local", "fallback-local-sin-nvidia-key") else "local",
                 herramientas=["analizar_foto"],
+                herramientas_detalle=[
+                    {
+                        "tool": "analizar_foto",
+                        "args": {
+                            "foto_url": foto.foto_url,
+                            "categoria_detectada": foto.categoria_detectada,
+                            "dano_estructural_grave": foto.dano_estructural_grave,
+                            "cache_hit": foto.cache_hit,
+                        },
+                    }
+                ],
                 tokens_entrada=foto.tokens_entrada,
                 tokens_salida=foto.tokens_salida,
                 costo_usd=foto.costo_usd,
+                costo_ref_usd=foto.costo_ref_usd,
                 latencia_ms=foto.latencia_ms,
+                ttft_ms=foto.latencia_ms,
+                cache_hit=foto.cache_hit,
                 exito=(foto.estado_analisis == "analizada"),
                 error=(foto.descripcion if foto.estado_analisis == "error" else None),
             )
@@ -547,6 +566,22 @@ class AgentePlanta:
                     filas=[],
                 )
             )
+            self.repo.registrar_traza_llm(
+                correlation_id=nota.id,
+                paso="alerta_seguridad",
+                modelo=f"faster-whisper-{settings.whisper_model_size}-int8+codigo-determinista",
+                proveedor="planta-local",
+                herramientas=["transcribir_audio", "evaluar_seguridad_nota"],
+                herramientas_detalle=[
+                    {"tool": "transcribir_audio", "args": {"nota_id": nota.id, "audio_url": nota.audio_url}},
+                    {
+                        "tool": "evaluar_seguridad_nota",
+                        "args": {"nota_id": nota.id, "codigo": res_seg.codigo, "equipo": res_seg.evento.equipo},
+                    },
+                ],
+                latencia_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                exito=True,
+            )
             log.warning(
                 "AlertaSeguridad (%s) emitida para %s en %.2f s",
                 res_seg.codigo,
@@ -567,6 +602,26 @@ class AgentePlanta:
 
         # 3. Extraer filas del parte y detectar si hay ambigüedad de equipo o de valor
         extraccion = self.procesador_voz.extraer_parte_de_texto(texto)
+        self.repo.registrar_traza_llm(
+            correlation_id=nota.id,
+            paso="transcripcion_y_parte",
+            modelo=f"faster-whisper-{settings.whisper_model_size}-int8+codigo-determinista",
+            proveedor="planta-local",
+            herramientas=["transcribir_audio", "extraer_parte_de_texto"],
+            herramientas_detalle=[
+                {"tool": "transcribir_audio", "args": {"nota_id": nota.id, "audio_url": nota.audio_url}},
+                {
+                    "tool": "extraer_parte_de_texto",
+                    "args": {
+                        "nota_id": nota.id,
+                        "filas_n": len(extraccion.filas),
+                        "ambiguo": extraccion.ambiguedad is not None,
+                    },
+                },
+            ],
+            latencia_ms=round((time.monotonic() - t0) * 1000.0, 2),
+            exito=True,
+        )
         msg_tablet, confirmado_inmediato = self.procesador_voz.armar_mensaje_tablet_inicial(
             nota_id=nota.id,
             ts=nota.ts,
@@ -734,6 +789,7 @@ class AgentePlanta:
     def manejar_nota_cierre(self, payload: dict) -> None:
         """Bloque G: transcribe `NotaCierre`, compara contra la orden aprobada, persiste
         diferencias/certificación sugerida y pasa la orden a `Ejecutada` (criterio G1)."""
+        t_cierre0 = time.monotonic()
         cierre = NotaCierre.model_validate(payload)
         reg = self.repo.obtener_orden(cierre.orden_id)
         if reg is None:
@@ -780,6 +836,29 @@ class AgentePlanta:
             }
             self.repo.guardar_checkpoint(ckpt)
 
+        self.repo.registrar_traza_llm(
+            correlation_id=reg.correlation_id,
+            orden_id=reg.orden.id,
+            paso="cierre_certificacion",
+            modelo=f"faster-whisper-{settings.whisper_model_size}-int8+codigo-determinista",
+            proveedor="planta-local",
+            herramientas=["transcribir_audio", "evaluar_cierre_y_certificacion"],
+            herramientas_detalle=[
+                {"tool": "transcribir_audio", "args": {"cierre_id": cierre.id, "audio_url": cierre.audio_url}},
+                {
+                    "tool": "evaluar_cierre_y_certificacion",
+                    "args": {
+                        "orden_id": reg.orden.id,
+                        "lista_aplicada": eval_cierre.lista_aplicada,
+                        "monto_habilita_usd": eval_cierre.monto_habilita_usd,
+                        "estado_sugerido": eval_cierre.estado_sugerido,
+                        "diferencias_n": len(eval_cierre.diferencias),
+                    },
+                },
+            ],
+            latencia_ms=round((time.monotonic() - t_cierre0) * 1000.0, 2),
+            exito=True,
+        )
         self.publicar_orden(reg.orden)
         log.info(
             "Cierre %s procesado -> orden=%s estado=Ejecutada sugerido=%s diferencias=%d",

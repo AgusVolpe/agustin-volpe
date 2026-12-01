@@ -74,9 +74,15 @@ services:
       - WHISPER_MODEL_SIZE=${WHISPER_MODEL_SIZE:-small}
       - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
       - NVIDIA_BASE_URL=${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
-      - VLM_MODEL=${VLM_MODEL:-google/gemma-4-31b-it}
-      - VLM_FALLBACK_MODEL=${VLM_FALLBACK_MODEL:-nvidia/nemotron-3-nano-omni-30b-a3b-reasoning}
+      - LLM_CLOUD_MODEL=${LLM_CLOUD_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
+      - LLM_CLOUD_FALLBACK_MODEL=${LLM_CLOUD_FALLBACK_MODEL:-nvidia/nemotron-3.5-bolt-e4b}
+      - VLM_MODEL=${VLM_MODEL:-nvidia/nemotron-3.5-bolt-e4b}
+      - VLM_FALLBACK_MODEL=${VLM_FALLBACK_MODEL:-nvidia/nemotron-3.5-super-vl-120b-a12b}
       - NVIDIA_TIMEOUT_S=${NVIDIA_TIMEOUT_S:-25}
+      - LLM_CLOUD_TIMEOUT_S=${LLM_CLOUD_TIMEOUT_S:-15}
+      - USAR_NUBE_ANALISIS=${USAR_NUBE_ANALISIS:-true}
+      - CACHE_HABILITADO=${CACHE_HABILITADO:-true}
+      - MAX_CHARS_CONTEXTO_ANALISIS=${MAX_CHARS_CONTEXTO_ANALISIS:-1400}
       - API_UI_PORT=${API_UI_PORT:-8090}
     depends_on:
       postgres:
